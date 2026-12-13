@@ -1,8 +1,6 @@
 # Lab Analyzer: Система приема и анализа лабораторных работ
 
-## Описание проекта
-Ядро информационной системы онлайн-школы для приёма, валидации и хранения версий лабораторных работ. 
-Система реализует конвейер обработки сдач: от  парсинга JSON до сохранения неизменяемых доменных моделей и разрешения коллизий (дубликатов и конфликтов). Код не исполняется, а рассматривается как текстовые данные.
+Ядро информационной системы онлайн-школы для приёма, валидации, хранения версий и анализа лабораторных работ, включая baseline-сравнение кода на сходство по токеновым n-граммам. Система реализует конвейер обработки сдач: от парсинга JSON и потокового чтения до сохранения неизменяемых доменных моделей, разрешения коллизий и поиска кандидатов. Код не исполняется, а рассматривается как текстовые данные.
 
 ## Возможности
 
@@ -11,13 +9,15 @@
 | **Приём сдач** | Строгая валидация, версия схемы, часовой пояс обязателен |
 | **Неизменяемость** | `frozen`+`slots` dataclass-модели; повтор ID без изменений → `duplicate`, с изменениями → `conflict`, исходник не перезаписывается |
 | **Устойчивый хеш** | SHA-256 от канонического JSON; не зависит от порядка ключей и `PYTHONHASHSEED` |
-| **Источники** | `InMemorySource`, `JSONLSource`, `StreamSource` с общим контрактом и гарантированным закрытием файла |
+| **Источники и поток** | `InMemorySource`, `JSONLSource`, `StreamSource` с общим контрактом; потоковая загрузка по записям (`stream_load_submissions`) с обработкой ошибок кодировки и частичным успехом |
 | **Импорт** | Частичный успех: `accepted` / `duplicate` / `errors` с номерами строк |
-| **Анализаторы** | `length`, `template`, `declaration`, `missing-explanation`; подключаются регистрацией, без правки сервиса |
-| **Расширяемость** | Реестр фабрик анализаторов: новый анализатор подключается одной регистрацией, без правки центрального сервиса |
-| **Отчёты** | `analyzer_version`, `config_hash`, `evidence` со ссылками на исходные строки; проверка результата плагина на границе |
+| **Анализаторы** | `length`, `template`, `declaration`, `missing-explanation` и `token-similarity` (`TokenSimilarityAnalyzer`); подключаются регистрацией без правки сервиса |
+| **Сравнение кода** | Разбор через `ast.parse` + `tokenize` (без исполнения кода), n-граммы размера `n` (`token` и `normalized`), исключение блоков шаблона без «склейки» соседних токенов и без сдвига нумерации строк, Jaccard (`None` при пустом объединении) и `evidence` со ссылками на строки исходников |
+| **Сервис и top-k** | `BaselineSimilarityService`: полный перебор в рамках `assignment_id`, запрет `self-match`, выделение повторных версий того же студента (`same_student_versions`) отдельно от межстуденческого `top-k` |
+| **Кеширование** | Ограниченный `LRUCache[T]` с учётом `hits`/`misses` и включением хеша конфигурации/версии в ключ для защиты от устаревших результатов |
+| **Отчёты и конфигурация** | `analyzer_version`, `config_hash`, `evidence`, `CodeSimilarityConfig` (`load_similarity_config`, `parse_similarity_config`) и проверка результата плагина на границе |
 | **Backend-углубление** | Fail-fast валидация конфигурации при сборке, адаптер `accept_payload` (DTO → домен → приём) с отображением ошибок в HTTP-статусы |
-| **CLI** | Команды `import` (с флагом `--analyze`) и `analyze <id> <имя>` (по уже загруженным в память данным); JSON в stdout, диагностика в stderr (`-v`), коды завершения 0/1/2 |
+| **CLI** | Команды `import` (с флагом `--analyze`), `analyze <id> <имя>` и `compare <path> <submission_id>` (с `--top-k`, `--assignment-id`, `--similarity-config`); JSON в stdout, диагностика в stderr (`-v`), коды завершения 0/1/2 |
 
 ## Архитектура
 
@@ -83,7 +83,7 @@ source .venv/bin/activate  # Windows: .venv\Scripts\Activate.ps1
 python -m pip install -e '.[dev]'
 ```
 
-### Импорт сдач
+### Импорт и анализ сдач
 
 ```bash
 # Импорт учебного корпуса
@@ -105,13 +105,25 @@ lab-analyzer analyze sub-001 length   # в отдельном процессе �
 python -m lab_analyzer import data/submissions.jsonl
 ```
 
+### Сравнение кода на сходство
+
+```bash
+# Потоковая загрузка корпуса и поиск top-k межстуденческих кандидатов
+lab-analyzer compare data/corpus.jsonl sub-001 --top-k 5
+
+# С конфигурацией сходства (n, шаблоны, порог review_threshold, evidence_limit) и фильтром задания
+lab-analyzer compare data/corpus.jsonl sub-001 --top-k 5 --assignment-id assignment-01 --similarity-config data/similarity_config.json -v
+
+```
+
 | Код завершения | Значение |
-|:-:|---|
+| --- | --- |
 | `0` | Всё успешно |
-| `1` | Ошибки отдельных строк либо анализа (корректные записи приняты) |
+| `1` | Ошибки отдельных строк либо анализа / сравнения (корректные записи приняты) |
 | `2` | Источник или конфигурация недоступны / некорректны |
 
-> Хранилище живёт в памяти процесса и между запусками не сохраняется. Поэтому команда `analyze <id> <имя>` не принимает путь к файлу и работает только с уже загруженными в память данными; для импорта и анализа за один запуск используйте `import PATH --analyze`.
+> Хранилище и кеши живут в памяти процесса и между запусками не сохраняются. Команда `analyze <id> <имя>` работает только с уже загруженными в память данными; для импорта и анализа за один запуск используйте `import PATH --analyze`, а для поиска кандидатов по корпусу — `compare PATH SUBMISSION_ID`.
+
 
 Пример ответа `import` (stdout — всегда один JSON-документ):
 
@@ -124,11 +136,21 @@ python -m lab_analyzer import data/submissions.jsonl
 
 ```python
 from lab_analyzer.app import build_application
+from lab_analyzer.config import load_similarity_config
+from lab_analyzer.corpus_loader import stream_load_submissions
+from lab_analyzer.sources import JSONLSource
 
-app = build_application()                       # конфигурация проверяется сразу
-app.submission_service.accept(raw_submission)   # dict из JSON
-for report in app.analyze_all("sub-001"):
-    print(report.analyzer_id, report.findings[0].explanation)
+sim_cfg = load_similarity_config("data/similarity_config.json")
+app = build_application(similarity_config=sim_cfg)
+
+stream_load_submissions(
+    JSONLSource("data/corpus.jsonl"),
+    app.submission_service,
+    app.similarity_service,
+)
+top = app.similarity_service.top_k("sub-001", k=3)
+for hit in top.hits:
+    print(hit.right_id, hit.score, hit.evidence)
 ```
 
 ### Свой анализатор
@@ -149,9 +171,7 @@ registry.register("my", MyAnalyzer)
 ## Проверка качества
 
 ```bash
-python -m pytest              # 242 теста
+python -m pytest              # полный набор тестов
 ruff check .                  # линтер
-mypy src                      # строгая проверка типов
+mypy src tests                # проверка типов
 ```
-
-

@@ -39,11 +39,17 @@ def collect_benchmark_data():
                     data["ops"][op_name] = []
                 data["ops"][op_name].append(time_ms)
 
-        mem_in_mem_match = re.search(r"пик памяти при импорте InMemorySource:\s*([\d\.]+)\s*МиБ", output)
+        mem_in_mem_match = re.search(
+            r"пик памяти при импорте InMemorySource:\s*([\d\.]+)\s*МиБ", 
+            output
+        )
         if mem_in_mem_match:
             data["mem_in_memory"].append(float(mem_in_mem_match.group(1)))
 
-        mem_jsonl_match = re.search(r"пик памяти при импорте JSONLSource:\s*([\d\.]+)\s*МиБ", output)
+        mem_jsonl_match = re.search(
+            r"пик памяти при импорте JSONLSource:\s*([\d\.]+)\s*МиБ", 
+            output
+        )
         if mem_jsonl_match:
             data["mem_jsonl"].append(float(mem_jsonl_match.group(1)))
             
@@ -88,17 +94,26 @@ def collect_deepening_data():
         output = result.stdout
         data["N"].append(n)
 
-        mem_match = re.search(r"память\s*:\s*slots\s+([\d\.]+)\s+КиБ\s*\|\s*без\s+slots\s+([\d\.]+)\s+КиБ", output)
+        mem_match = re.search(
+            r"память\s*:\s*slots\s+([\d\.]+)\s+КиБ\s*\|\s*без\s+slots\s+([\d\.]+)\s+КиБ", 
+            output
+        )
         if mem_match:
             data["slots_mem_kib"].append(float(mem_match.group(1)))
             data["plain_mem_kib"].append(float(mem_match.group(2)))
 
-        val_match = re.search(r"один раз\s+([\d\.]+)\s+мс\s*\|\s*дважды\s+([\d\.]+)\s+мс", output)
+        val_match = re.search(
+            r"один раз\s+([\d\.]+)\s+мс\s*\|\s*дважды\s+([\d\.]+)\s+мс", 
+            output
+        )
         if val_match:
             data["validate_once_ms"].append(float(val_match.group(1)))
             data["validate_twice_ms"].append(float(val_match.group(2)))
 
-        stream_match = re.search(r"пик памяти поток\s+([\d\.]+)\s+КиБ\s*\|\s*список\s+([\d\.]+)\s+КиБ", output)
+        stream_match = re.search(
+            r"пик памяти поток\s+([\d\.]+)\s+КиБ\s*\|\s*список\s+([\d\.]+)\s+КиБ", 
+            output
+        )
         if stream_match:
             data["stream_peak_kib"].append(float(stream_match.group(1)))
             data["list_peak_kib"].append(float(stream_match.group(2)))
@@ -127,8 +142,20 @@ def plot_validation_time(data):
     x = np.arange(len(data["N"]))
     width = 0.35
     m = [n_val // 4 for n_val in data["N"]]
-    ax.bar(x - width/2, data["validate_once_ms"], width, label="Один раз (accept_submission)", color="#1f77b4")
-    ax.bar(x + width/2, data["validate_twice_ms"], width, label="Дважды (parse + accept)", color="#ff7f0e")
+    ax.bar(
+        x - width/2, 
+        data["validate_once_ms"], 
+        width, 
+        label="Один раз (accept_submission)", 
+        color="#1f77b4"
+    )
+    ax.bar(
+        x + width/2,
+        data["validate_twice_ms"], 
+        width, 
+        label="Дважды (parse + accept)", 
+        color="#ff7f0e"
+    )
     ax.set_xlabel("Количество сдач (N/4)")
     ax.set_ylabel("Время (мс)")
     ax.set_title("2) Однократная vs двойная валидация")
@@ -143,8 +170,24 @@ def plot_validation_time(data):
 def plot_streaming_memory(data):
     fig, ax = plt.subplots(figsize=(10, 6))
     m = [n_val // 4 for n_val in data["N"]]
-    ax.plot(m, data["stream_peak_kib"], marker="o", label="Поток (JSONLSource)", color="#2ca02c", linewidth=2, markersize=8)
-    ax.plot(m, data["list_peak_kib"], marker="s", label="Список (read_text)", color="#d62728", linewidth=2, markersize=8)
+    ax.plot(
+        m, 
+        data["stream_peak_kib"], 
+        marker="o", 
+        label="Поток (JSONLSource)", 
+        color="#2ca02c", 
+        linewidth=2,
+        markersize=8
+    )
+    ax.plot(
+        m, 
+        data["list_peak_kib"], 
+        marker="s", 
+        label="Список (read_text)", 
+        color="#d62728", 
+        linewidth=2, 
+        markersize=8
+    )
     ax.set_xlabel("Количество строк (N/4)")
     ax.set_ylabel("Пик памяти (КиБ)")
     ax.set_title("3) Потоковое чтение vs чтение в список")

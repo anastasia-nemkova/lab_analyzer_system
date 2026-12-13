@@ -2,6 +2,7 @@
 
 import copy
 import dataclasses
+from typing import Any
 
 import pytest
 
@@ -13,7 +14,9 @@ from tests.cases import RAW_EXAMPLE, changed
 
 
 def test_accept_then_duplicate_then_conflict(
-    service: SubmissionService, repository: InMemorySubmissionRepository, raw_submission
+    service: SubmissionService, 
+    repository: InMemorySubmissionRepository, 
+    raw_submission: dict[str, Any]
 ) -> None:
     first = service.accept(raw_submission)
     assert first.status == "accepted"
@@ -33,7 +36,9 @@ def test_accept_then_duplicate_then_conflict(
 
 
 def test_invalid_input_does_not_change_state(
-    service: SubmissionService, repository: InMemorySubmissionRepository, raw_submission
+    service: SubmissionService, 
+    repository: InMemorySubmissionRepository, 
+    raw_submission: dict[str, Any]
 ) -> None:
     service.accept(raw_submission)
     snapshot = repository.get("sub-001")
@@ -46,7 +51,9 @@ def test_invalid_input_does_not_change_state(
 
 
 def test_new_version_with_new_id_keeps_both(
-    service: SubmissionService, repository: InMemorySubmissionRepository, raw_submission
+    service: SubmissionService, 
+    repository: InMemorySubmissionRepository, 
+    raw_submission: dict[str, Any]
 ) -> None:
     service.accept(raw_submission)
     new = service.accept(
@@ -60,7 +67,8 @@ def test_new_version_with_new_id_keeps_both(
 
 
 def test_repository_rejects_overwrite_directly(
-    repository: InMemorySubmissionRepository, submission
+    repository: InMemorySubmissionRepository, 
+    submission: Submission
 ) -> None:
     repository.add(submission)
     with pytest.raises(SubmissionError) as caught:
@@ -68,14 +76,19 @@ def test_repository_rejects_overwrite_directly(
     assert caught.value.code == "conflict"
 
 
-def test_accept_does_not_mutate_input(service: SubmissionService, raw_submission) -> None:
+def test_accept_does_not_mutate_input(
+        service: SubmissionService, 
+        raw_submission: dict[str, Any]
+    ) -> None:
     before = copy.deepcopy(raw_submission)
     service.accept(raw_submission)
     assert raw_submission == before
 
 
 def test_batch_processing_continues_on_error(
-    service: SubmissionService, repository: InMemorySubmissionRepository, raw_submission
+    service: SubmissionService, 
+    repository: InMemorySubmissionRepository, 
+    raw_submission: dict[str, Any]
 ) -> None:
     service.accept(copy.deepcopy(raw_submission))
     assert len(repository) == 1
@@ -104,9 +117,9 @@ def test_batch_processing_continues_on_error(
 
 def test_models_are_frozen(submission: Submission) -> None:
     with pytest.raises(dataclasses.FrozenInstanceError):
-        submission.code = "x"
+        submission.code = "x" # type: ignore[misc]
     with pytest.raises(dataclasses.FrozenInstanceError):
-        submission.ai_declaration.used = True 
+        submission.ai_declaration.used = True # type: ignore[misc]
 
 
 @pytest.mark.parametrize(
@@ -121,7 +134,7 @@ def test_models_are_frozen(submission: Submission) -> None:
 def test_models_use_slots_and_have_no_dict(instance: object) -> None:
     assert not hasattr(instance, "__dict__")
     with pytest.raises((AttributeError, TypeError)):
-        instance.unexpected = 1
+        instance.unexpected = 1 # type: ignore[attr-defined]
 
 
 def test_domain_model_has_no_mutable_containers(submission: Submission) -> None:

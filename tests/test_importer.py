@@ -76,7 +76,7 @@ def test_unexpected_defect_is_not_swallowed(service: SubmissionService) -> None:
             raise RuntimeError("defect")
 
     with pytest.raises(RuntimeError):
-        import_source(InMemorySource([RAW_EXAMPLE]), Boom())
+        import_source(InMemorySource([RAW_EXAMPLE]), Boom()) # type: ignore[arg-type]
 
 
 def test_successful_record_is_not_reported_as_error(service: SubmissionService) -> None:

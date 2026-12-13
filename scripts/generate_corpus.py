@@ -7,11 +7,12 @@ import io
 import json
 import random
 import tokenize
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from itertools import combinations
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 DEFAULT_SEED = 42
 DEFAULT_OUT = Path(__file__).resolve().parent.parent / "data"
@@ -257,7 +258,11 @@ def _build_drafts() -> list[DraftSubmission]:
         drafts.append(draft)
         return draft
 
-    def add_family(family_id: str, root_name: str, ops: list[tuple[str, Callable[[str], str]]]) -> DraftSubmission:
+    def add_family(
+        family_id: str, 
+        root_name: str, 
+        ops: list[tuple[str, Callable[[str], str]]]
+    ) -> DraftSubmission:
         prelude, body = ROOTS[root_name]
         base = compose_code(TEMPLATES["assignment-01"], SIGNATURES["assignment-01"], prelude, body)
         summary = f"Решение в стиле «{root_name}»: сумма квадратов неотрицательных чисел."
@@ -341,16 +346,25 @@ def _build_drafts() -> list[DraftSubmission]:
             ("change_literal", change_literal),
         ],
     )
-    add_family("fam-08", "while_loop", [("exact_copy", lambda s: s), ("break_syntax", break_syntax)])
+    add_family(
+        "fam-08", 
+        "while_loop", 
+        [("exact_copy", lambda s: s), ("break_syntax", break_syntax)],
+    )
     add_family(
         "fam-09",
         "index_loop",
         [
-            ("rename", _make_renamer({"arr": "items_arr", "answer": "out", "i": "idx"})),
+            ("rename", 
+             _make_renamer({"arr": "items_arr", "answer": "out", "i": "idx"})),
             ("extra_statements", extra_statements),
         ],
     )
-    add_family("fam-10", "try_continue", [("rename", _make_renamer({"accumulator": "ac", "element": "el"}))])
+    add_family(
+        "fam-10", 
+        "try_continue", 
+        [("rename", _make_renamer({"accumulator": "ac", "element": "el"}))],
+    )
     add_family("fam-11", "enumerate_loop", [("break_syntax", break_syntax)])
 
     # Повторная версия того же студента
@@ -381,15 +395,32 @@ def _build_drafts() -> list[DraftSubmission]:
         "std-01",
         "standard",
         "assignment-01",
-        compose_code(TEMPLATES["assignment-01"], SIGNATURES["assignment-01"], "", ROOTS["comprehension"][1]),
+        compose_code(
+            TEMPLATES["assignment-01"], 
+            SIGNATURES["assignment-01"], 
+            "", 
+            ROOTS["comprehension"][1],
+        ),
         "Стандартная однострочная конструкция.",
     )
 
     # Пустые и неинформативные по коду сдачи
     add_draft("empty-01", "empty", "assignment-01", "", "Пустой код: только текстовое пояснение.")
-    add_draft("empty-02", "empty", "assignment-01", "# TODO: реализовать решение\n", "Только комментарий.")
+    add_draft(
+        "empty-02", 
+        "empty", 
+        "assignment-01", 
+        "# TODO: реализовать решение\n", 
+        "Только комментарий.",
+    )
     add_draft("empty-03", "empty", "assignment-01", "\n\n", "Только переводы строк.")
-    add_draft("empty-04", "empty", "assignment-01", '"""Заготовка docstring"""\n', "Только docstring.")
+    add_draft(
+        "empty-04", 
+        "empty", 
+        "assignment-01", 
+        '"""Заготовка docstring"""\n', 
+        "Только docstring.",
+    )
 
     # Другое задание (assignment-02): должно отсекаться фильтром по assignment_id
     a2_root = add_draft(
@@ -472,7 +503,8 @@ def build_corpus(seed: int = DEFAULT_SEED) -> GeneratedCorpus:
                 "submitted_at": (base_time + timedelta(minutes=15 * seq)).isoformat(),
                 "text": draft.text,
                 "code": draft.code,
-                "template_id": "template-01" if draft.assignment_id == "assignment-01" else "template-02",
+                "template_id": "template-01" if draft.assignment_id == "assignment-01" 
+                    else "template-02",
                 "ai_declaration": {
                     "used": False,
                     "tool": None,
@@ -584,7 +616,12 @@ def write_outputs(out_dir: Path, corpus: GeneratedCorpus) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Генерация учебного корпуса и конфига")
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Каталог для сохранения файлов")
+    parser.add_argument(
+        "--out", 
+        type=Path, 
+        default=DEFAULT_OUT, 
+        help="Каталог для сохранения файлов",
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Seed генератора")
     args = parser.parse_args(argv)
 

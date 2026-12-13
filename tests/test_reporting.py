@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -30,7 +31,7 @@ def _report(submission: Submission, context: AnalysisContext, finding: Finding) 
     return replace(good, findings=(finding,))
 
 
-def _finding(**updates: object) -> Finding:
+def _finding(**updates: Any) -> Finding:
     base = Finding("rubric_feedback", None, (), "объяснение")
     return replace(base, **updates)
 
@@ -57,7 +58,7 @@ def test_good_scores_accepted(
         Evidence("sub-001", "code", 0, 1),  # строка 0
         Evidence("sub-001", "code", 3, 2),  # конец раньше начала
         Evidence("sub-001", "code", 1, 99),  # за границами
-        Evidence("sub-001", "diagram", 1, 1),  # отсутствующее поле
+        Evidence("sub-001", "diagram", 1, 1),  # type: ignore[arg-type]
         Evidence("other", "code", 1, 1),  # чужая сдача
     ],
 )
@@ -99,8 +100,10 @@ def test_naive_created_at_rejected(submission: Submission, context: AnalysisCont
 
 def test_findings_must_be_tuple(submission: Submission, context: AnalysisContext) -> None:
     good = LengthAnalyzer().analyze(submission, context)
+    bad_report = replace(good, findings=[])  # type: ignore[arg-type]
+    
     with pytest.raises(AnalysisFailure):
-        validate_report(replace(good, findings=[]), submission, context)
+        validate_report(bad_report, submission, context)
 
 
 def test_config_change_changes_config_hash_and_invalidates_old_report(

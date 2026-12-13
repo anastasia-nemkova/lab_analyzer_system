@@ -1,5 +1,5 @@
 """
-Контракт анализаторов сдач.
+Контракт анализаторов сдач
 """
 
 from typing import Literal, Protocol, runtime_checkable
@@ -13,7 +13,9 @@ from lab_analyzer.models import (
     Submission,
 )
 from lab_analyzer.reporting import make_report
+from lab_analyzer.similarity_service import BaselineSimilarityService
 
+TOKEN_SIMILARITY_ANALYZER_ID = "token-similarity"
 
 @runtime_checkable
 class Analyzer(Protocol):
@@ -219,6 +221,52 @@ class MissingExplanationAnalyzer:
             analyzer_version=self.analyzer_version,
             findings=(finding,),
             review_required=False,
+        )
+
+class TokenSimilarityAnalyzer:
+    """Адаптер baseline-сервиса сравнения к контракту Analyzer"""
+
+    analyzer_id: str = TOKEN_SIMILARITY_ANALYZER_ID
+
+    def __init__(self, service: BaselineSimilarityService) -> None:
+        self._service = service
+        self.analyzer_version = f"1.0+{service.config_hash[:12]}"
+
+    def analyze(self, submission: Submission, context: AnalysisContext) -> AnalysisReport:
+        result = self._service.top_k_submission(submission, k=1)
+        score: float | None = None
+        evidence: tuple[Evidence, ...] = ()
+        review = False
+
+        if result.status == "insufficient_data":
+            explanation = "Недостаточно данных для сравнения: нет признаков или код не разобран."
+        elif not result.hits:
+            explanation = "Среди допустимых работ других студентов нет пар с общими признаками."
+        else:
+            best = result.hits[0]
+            score, review = best.score, best.review_required
+            evidence = tuple(
+                Evidence(submission.submission_id, "code", e.left.start_line, e.left.end_line)
+                for e in best.evidence
+            )
+            explanation = (
+                f"Наибольшее сходство с {best.right_id}. Это сигнал для ручного разбора, "
+                f"а не доказательство нарушения."
+            )
+
+        finding = Finding(
+            kind="similarity",
+            score=score,
+            evidence=evidence,
+            explanation=explanation,
+        )
+        return make_report(
+            submission=submission,
+            context=context,
+            analyzer_id=self.analyzer_id,
+            analyzer_version=self.analyzer_version,
+            findings=(finding,),
+            review_required=review,
         )
 
         

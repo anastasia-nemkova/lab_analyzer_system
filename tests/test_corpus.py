@@ -25,7 +25,7 @@ def test_corpus_prompt_injection_text_is_just_data() -> None:
 def test_corpus_has_twelve_valid_unique_records(loaded_app: Application) -> None:
     ids = [f"sub-{i:03d}" for i in range(1, 13)]
     assert all(loaded_app.repository.get(i) is not None for i in ids)
-    assert len(loaded_app.repository) == 12
+    assert len(loaded_app.repository) == 12 # type: ignore[arg-type]
 
 
 def test_corpus_declaration_reports(loaded_app: Application) -> None:

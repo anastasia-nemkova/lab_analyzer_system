@@ -62,7 +62,7 @@ def test_config_example_file_matches_builtins() -> None:
 
 def test_config_is_frozen() -> None:
     with pytest.raises(AttributeError):
-        DEFAULT_CONFIG.mode = "stub"
+        DEFAULT_CONFIG.mode = "stub" # type: ignore[misc]
 
 
 def test_config_requirements_become_tuple_and_input_unchanged() -> None:

@@ -53,7 +53,7 @@ def test_submission_hash_ignores_key_order_of_input(
 def test_submission_hash_changes_with_any_field(
     submission: Submission, field: str, value: object
 ) -> None:
-    assert submission_hash(replace(submission, **{field: value})) != submission_hash(submission)
+    assert submission_hash(replace(submission, **{field: value})) != submission_hash(submission) # type: ignore[arg-type]
 
 
 def test_submission_hash_covers_nested_declaration(submission: Submission) -> None:

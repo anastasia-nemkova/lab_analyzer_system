@@ -46,7 +46,7 @@ def test_adapter_error_does_not_change_state(
 def test_adapter_response_is_frozen() -> None:
     response = PayloadResponse(200, {})
     with pytest.raises(AttributeError):
-        response.status = 500
+        response.status = 500 # type: ignore[misc]
 
 
 def test_adapter_does_not_mutate_payload(service: SubmissionService) -> None:

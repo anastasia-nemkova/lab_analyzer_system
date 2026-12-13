@@ -24,6 +24,25 @@ RAW_EXAMPLE: dict[str, Any] = {
     },
 }
 
+SIM_TEMPLATE = "import os\nimport sys"
+SIM_BASE = """def solve(values):
+    total = 0
+    for value in values:
+        if value >= 0:
+            total += value * value
+    return total
+"""
+SIM_FORMATTED = """# комментарий
+def solve(values):
+    total=0
+    for value in values:
+        if value>=0:
+            total+=value*value
+    return total
+"""
+SIM_RENAMED = SIM_BASE.replace("total", "acc").replace("value", "item")
+SIM_INDEPENDENT = "def solve(numbers):\n    return sum(x ** 2 for x in numbers if x >= 0)\n"
+
 
 def changed(**updates: Any) -> dict[str, Any]:
     result = copy.deepcopy(RAW_EXAMPLE)
@@ -36,6 +55,16 @@ def declaration(**updates: Any) -> dict[str, Any]:
     assert isinstance(base, dict)
     base.update(updates)
     return base
+
+def sim_raw(
+    sid: str, code: str, student: str | None = None, **updates: Any
+) -> dict[str, Any]:
+    return changed(
+        submission_id=sid,
+        student_id=student or f"student-{sid}",
+        code=code,
+        **updates,
+    )
 
 
 VALIDATION_CASES: list[tuple[str, dict[str, Any], str, str]] = [

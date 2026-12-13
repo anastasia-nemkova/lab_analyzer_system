@@ -1,8 +1,11 @@
 """Доменные модели системы"""
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from typing import Literal
+from typing import Any, Literal
 
+FeatureStatus = Literal["ok", "syntax_error", "too_large"]
+ResultStatus = Literal["ok", "insufficient_data"]
 
 @dataclass(frozen=True, slots=True)
 class AIDeclaration:
@@ -74,3 +77,70 @@ class AnalysisContext:
             "mode": self.mode,
             "config_version": self.config_version,
         }
+
+@dataclass(frozen=True, slots=True)
+class Span:
+    """Диапазон строк исходника"""
+
+    start_line: int
+    end_line: int
+
+
+@dataclass(frozen=True, slots=True)
+class FeatureDocument:
+    """
+    Признаки одной сдачи
+    """
+
+    submission_id: str
+    student_id: str
+    assignment_id: str
+    content_hash: str
+    status: FeatureStatus
+    features: Mapping[str, Span]
+    template_spans: tuple[Span, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class MatchEvidence:
+    left: Span
+    right: Span
+
+
+@dataclass(frozen=True, slots=True)
+class PairResult:
+    """
+    Результат сравнения двух работ
+    """
+
+    left_id: str
+    right_id: str
+    score: float | None
+    status: ResultStatus
+    reason: str | None
+    shared: int
+    union: int
+    evidence: tuple[MatchEvidence, ...]
+    left_template: tuple[Span, ...]
+    right_template: tuple[Span, ...]
+    review_required: bool
+    config_hash: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class TopKResult:
+    query_id: str
+    status: ResultStatus
+    hits: tuple[PairResult, ...]
+    compared: int
+    undefined: int
+    same_student_versions: tuple[str, ...] = ()
+    config_hash: str = ""
+    mode: str = "full"
+    index_version: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)

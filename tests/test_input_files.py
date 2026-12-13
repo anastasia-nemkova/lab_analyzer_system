@@ -39,7 +39,7 @@ def test_invalid_file_keeps_first_version_after_conflict() -> None:
     stored = app.repository.get("inv-001")
     assert stored is not None and "Другая версия" not in stored.text
     assert app.repository.get("inv-006") is None 
-    assert len(app.repository) == 2
+    assert len(app.repository) == 2 # type: ignore[arg-type]
 
 
 def test_valid_record_after_errors_is_still_processed() -> None:

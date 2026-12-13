@@ -4,14 +4,17 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from lab_analyzer.errors import ConfigError, SubmissionError
+from lab_analyzer.hashing import stable_hash
 from lab_analyzer.models import AnalysisContext, Assignment
 from lab_analyzer.parsing import decode_json
 
+SIMILARITY_IMPLEMENTATION_VERSION: Final = "similarity-1"
+SimilarityMethod = Literal["token", "normalized"]
 
 class AssignmentInput(BaseModel):
     """
@@ -74,6 +77,66 @@ class AppConfig:
             mode=self.mode,
             config_version=self.config_version,
         )
+
+class TemplateSpec(BaseModel):
+    """Описание шаблона для конкретного assignment_id и версии"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    assignment_id: str = Field(min_length=1)
+    version: str = Field(default="1", min_length=1)
+    text: str
+
+class SimilarityConfig(BaseModel):
+    """Строгая и неизменяемая конфигурация анализатора сходства"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    config_version: str = Field(default="1", min_length=1)
+    method: SimilarityMethod = "token"
+    n: int = Field(default=3, ge=1, le=20)
+    exclude_template: bool = True
+    review_threshold: float | None = Field(default=0.3, ge=0.0, le=1.0)
+    threshold_override: float | None = Field(default=None, ge=0.0, le=1.0, alias="threshold")
+    top_k: int = Field(default=5, ge=1)
+    evidence_limit: int = Field(default=3, ge=0)
+    max_source_chars: int = Field(default=100_000, ge=1)
+    templates: list[TemplateSpec] = Field(default_factory=list)
+
+    @property
+    def threshold(self) -> float:
+        if self.threshold_override is not None:
+            return self.threshold_override
+        if self.review_threshold is not None:
+            return self.review_threshold
+        return 0.5
+
+    def templates_for(self, assignment_id: str) -> tuple[str, ...]:
+        return tuple(item.text for item in self.templates if item.assignment_id == assignment_id)
+
+    @property
+    def config_hash(self) -> str:
+        return stable_hash(
+            {
+                "implementation": SIMILARITY_IMPLEMENTATION_VERSION,
+                "config": self.model_dump(mode="json"),
+            }
+        )
+
+def parse_similarity_config(raw: dict[str, Any]) -> SimilarityConfig:
+    try:
+        return SimilarityConfig.model_validate(raw)
+    except ValidationError as exc:
+        err = exc.errors()[0]
+        field_name = ".".join(str(part) for part in err["loc"])
+        raise ConfigError(field_name, str(err["msg"])) from exc
+
+def load_similarity_config(path: Path) -> SimilarityConfig:
+    try:
+        raw = decode_json(path.read_text(encoding="utf-8"))
+    except SubmissionError as exc:
+        raise ConfigError("json", exc.message) from exc
+    return parse_similarity_config(raw)
 
 DEFAULT_CONFIG = AppConfig(
     assignment=Assignment(

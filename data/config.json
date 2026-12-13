@@ -1,0 +1,19 @@
+{
+  "config_version": "1",
+  "n": 3,
+  "exclude_template": true,
+  "review_threshold": 0.3,
+  "evidence_limit": 3,
+  "templates": [
+    {
+      "assignment_id": "assignment-01",
+      "version": "1",
+      "text": "from typing import Iterable\n"
+    },
+    {
+      "assignment_id": "assignment-02",
+      "version": "1",
+      "text": "from typing import Sequence\n"
+    }
+  ]
+}

@@ -586,9 +586,16 @@ def _validate_invariants(corpus: GeneratedCorpus) -> None:
     if len(sub_ids) != len(set(sub_ids)):
         raise ValueError("Обнаружены дублирующиеся submission_id")
 
+    meta_ids = [row["submission_id"] for row in corpus.meta]
+    if len(meta_ids) != len(set(meta_ids)) or set(meta_ids) != set(sub_ids):
+        raise ValueError("corpus_meta должен соответствовать набору submission_id без дублей")
+
     families_by_split: dict[str, set[str]] = {"tune": set(), "eval": set()}
     for row in corpus.meta:
-        families_by_split[row["split"]].add(row["family_id"])
+        split_name = row["split"]
+        if split_name not in families_by_split:
+            raise ValueError(f"Неизвестный split в метаданных: {split_name!r}")
+        families_by_split[split_name].add(row["family_id"])
 
     overlap = families_by_split["tune"] & families_by_split["eval"]
     if overlap:

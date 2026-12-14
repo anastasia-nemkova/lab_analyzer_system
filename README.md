@@ -7,67 +7,82 @@
 | Область | Что реализовано |
 |---|---|
 | **Приём сдач** | Строгая валидация, версия схемы, часовой пояс обязателен |
-| **Неизменяемость** | `frozen`+`slots` dataclass-модели; повтор ID без изменений → `duplicate`, с изменениями → `conflict`, исходник не перезаписывается |
-| **Устойчивый хеш** | SHA-256 от канонического JSON; не зависит от порядка ключей и `PYTHONHASHSEED` |
-| **Источники и поток** | `InMemorySource`, `JSONLSource`, `StreamSource` с общим контрактом; потоковая загрузка по записям (`stream_load_submissions`) с обработкой ошибок кодировки и частичным успехом |
-| **Импорт** | Частичный успех: `accepted` / `duplicate` / `errors` с номерами строк |
-| **Анализаторы** | `length`, `template`, `declaration`, `missing-explanation` и `token-similarity` (`TokenSimilarityAnalyzer`); подключаются регистрацией без правки сервиса |
-| **Сравнение кода** | Разбор через `ast.parse` + `tokenize` (без исполнения кода), n-граммы размера `n` (`token` и `normalized`), исключение блоков шаблона без «склейки» соседних токенов и без сдвига нумерации строк, Jaccard (`None` при пустом объединении) и `evidence` со ссылками на строки исходников |
-| **Сервис и top-k** | `BaselineSimilarityService`: полный перебор в рамках `assignment_id`, запрет `self-match`, выделение повторных версий того же студента (`same_student_versions`) отдельно от межстуденческого `top-k` |
-| **Кеширование** | Ограниченный `LRUCache[T]` с учётом `hits`/`misses` и включением хеша конфигурации/версии в ключ для защиты от устаревших результатов |
-| **Отчёты и конфигурация** | `analyzer_version`, `config_hash`, `evidence`, `CodeSimilarityConfig` (`load_similarity_config`, `parse_similarity_config`) и проверка результата плагина на границе |
-| **Backend-углубление** | Fail-fast валидация конфигурации при сборке, адаптер `accept_payload` (DTO → домен → приём) с отображением ошибок в HTTP-статусы |
-| **CLI** | Команды `import` (с флагом `--analyze`), `analyze <id> <имя>` и `compare <path> <submission_id>` (с `--top-k`, `--assignment-id`, `--similarity-config`); JSON в stdout, диагностика в stderr (`-v`), коды завершения 0/1/2 |
+| **Неизменяемость** |  Неизменяемые модели сдач и отчётов; повторная отправка того же ID без изменений даёт `duplicate`, с изменениями — `conflict`; исходные данные не перезаписываются|
+| **Устойчивый хеш** | SHA-256 от канонического JSON; не зависящий от порядка ключей и seed процесса|
+| **Источники и поток** | `InMemorySource`, `JSONLSource`, `StreamSource` с общим контрактом; потоковая загрузка по записям с обработкой ошибок кодировки и частичным успехом загрузки корпуса сдач|
+| **Импорт** | Частичный успех пакетной загрузки с разделением на `accepted`, `duplicate` и `errors` с указанием номеров строк|
+| **Анализаторы** | `length`, `template`, `declaration`, `missing-explanation` и `token-similarity`; новые проверки подключаются через регистрацию фабрики без изменения сервиса|
+| **Сравнение кода** | Разбор кода как текста без исполнения с построением n-грамм в режимах `token` и `normalized`, исключением шаблонных фрагментов без склейки соседних токенов и без сдвига номеров строк, расчётом меры сходства (`None` при отсутствии данных для оценки) и привязкой фрагментов-свидетельств к строкам исходника|
+| **Сервис и top-k** |  Разбор кода как текста без исполнения с построением n-грамм в режимах `token` и `normalized`, исключением шаблонных фрагментов без склейки соседних токенов и без сдвига номеров строк, расчётом меры сходства (`None` при отсутствии данных для оценки) и привязкой фрагментов-свидетельств к строкам исходника|
+| **Индексация и кеширование** | Инвертированный индекс с инкрементальным добавлением, обновлением и удалением работ, версионированием состояния от конфигурации и содержимого корпуса, а также ограниченный кеш в памяти с учётом попаданий и промахов для защиты от устаревших ответов|
+| **Оценка качества и ошибки** | Разделение данных на части `tune` и `eval` с запретом утечки целых семейств работ между частями, подбор порога на `tune` и однократная проверка на `eval` с отдельным учётом воздержаний (`None`), долей срабатываний и разбором ошибок (`FP`, `FN`, `abstain`) |
+| **Масштабируемость и замеры** | Скрипты замеров времени построения индекса, холодного и горячего поиска, обновления одной записи и потребления памяти на корпусах в 100, 1000 и 5000 записей, а также профилирование и построение графиков |
+| **Сборка и адаптеры** | Fail-fast валидация конфигурации при сборке, адаптер `accept_payload` (DTO → домен → приём) с отображением ошибок в HTTP-статусы |
+| **CLI** | Команды `import` (с флагом `--analyze`), `analyze` и `compare` (с настройкой числа кандидатов, задания и файла конфигурации сходства); выдача JSON в стандартный вывод, журналов в поток ошибок (`-v`) и коды завершения `0`, `1` и `2` |
 
 ## Архитектура
 
 ```mermaid
-flowchart TD
-    subgraph Sources["Источники (контракт open())"]
-        S1[JSONLSource]
-        S2[InMemorySource]
-        S3[StreamSource]
+---
+config:
+  flowchart:
+    nodeSpacing: 35
+    rankSpacing: 45
+---
+flowchart TB
+    subgraph IO["Вход и сборка"]
+        SRC["Источники<br/>JSONL · InMemory · Stream"]
+        CLI["CLI и адаптеры<br/>import · analyze · compare · HTTP"]
+        APP["Сборка и конфиг<br/>build_application() · конфиги"]
     end
 
-    EXT["Внешний HTTP-слой<br/>(не реализован)"]
-    CLI["cli.py<br/>argparse · exit codes · logging"]
-    CFG["config.py<br/>Pydantic-конфигурация"]
-    APP["app.py<br/>build_application()<br/>fail-fast проверка"]
+    subgraph Core["Ядро приёма сдач"]
+        IMP["Загрузка<br/>importer · corpus_loader"]
+        SVC["SubmissionService<br/>парсинг · DTO · хеш"]
+        REPO[("Хранилище<br/>SubmissionRepository")]
+    end
 
-    IMP["importer.py<br/>import_source()<br/>частичный успех"]
-    ADP["adapters.py<br/>accept_payload → HTTP-статус"]
-    SVC["services.py<br/>SubmissionService"]
-    PARSE["parsing.py<br/>decode_json · parse_submission"]
-    DTO["dto.py<br/>SubmissionInput (strict)"]
-    DOM["models.py<br/>Submission · AnalysisReport (frozen)"]
-    HASH["hashing.py<br/>SHA-256 отпечаток"]
-    REPO[("repositories.py<br/>SubmissionRepository<br/>Protocol + InMemory")]
+    subgraph Analysis["Анализ и сходство"]
+        ASVC["AnalysisService<br/>реестр · плагины · отчёты"]
+        SSVC["Сервис сходства<br/>full / index / pruned · кеш"]
+        IDX["Индекс и признаки<br/>InvertedIndex · n-граммы"]
+        EVAL["Оценка качества<br/>tune / eval · метрики"]
+    end
 
-    ASVC["services.py<br/>AnalysisService"]
-    REG["registry.py<br/>AnalyzerRegistry"]
-    AN["analyzers.py<br/>length · template<br/>declaration · missing-explanation"]
-    REP["reporting.py<br/>make_report · validate_report"]
-
-    CLI --> CFG
     CLI --> APP
-    CFG --> APP
-    CLI -- "создаёт источник" --> S1
     CLI --> IMP
-    CLI -- "analysis_service.run" --> ASVC
-    S1 & S2 & S3 -- "open()" --> IMP
-    EXT -.-> ADP
-    IMP --> SVC
-    ADP --> SVC
-    SVC --> PARSE --> DTO --> DOM
-    SVC --> HASH
-    SVC --> REPO
-    APP -. собирает .-> SVC
-    APP -. собирает .-> ASVC
-    APP -. проверяет .-> REG
+    CLI --> ASVC
+    CLI --> SSVC
+    SRC --> IMP
+    IMP --> SVC --> REPO
+    APP -.-> SVC & ASVC & SSVC
     ASVC --> REPO
-    ASVC --> REG --> AN --> REP
-    ASVC -- "validate_report на границе" --> REP
-    REP --> HASH
+    SSVC --> REPO & IDX
+    IDX --> EVAL
+```
+
+## Конфигурация
+
+Система использует два JSON-конфига с жёсткой проверкой параметров и мгновенным отказом (`fail-fast`) при некорректных значениях на старте:
+
+* **Конфигурация приложения** — задаёт включаемые анализаторы и их параметры (например, лимиты длины или обязательность декларации).
+* **Конфигурация сходства** — задаёт размер n-грамм (`n`), режим исключения шаблонов (`exclude_template`), порог проверки (`review_threshold`), лимит фрагментов-свидетельств (`evidence_limit`) и список шаблонов по `assignment_id` и `version`.
+
+```json
+{
+  "config_version": "1",
+  "n": 3,
+  "exclude_template": true,
+  "review_threshold": 0.3,
+  "evidence_limit": 3,
+  "templates": [
+    {
+      "assignment_id": "assignment-01",
+      "version": "1",
+      "text": "from typing import Iterable\n"
+    }
+  ]
+}
 ```
 
 ## Сборка и запуск
@@ -113,7 +128,19 @@ lab-analyzer compare data/corpus.jsonl sub-001 --top-k 5
 
 # С конфигурацией сходства (n, шаблоны, порог review_threshold, evidence_limit) и фильтром задания
 lab-analyzer compare data/corpus.jsonl sub-001 --top-k 5 --assignment-id assignment-01 --similarity-config data/similarity_config.json -v
+```
 
+### Оценка качества и замеры масштабируемости
+
+```bash
+# Замеры времени и памяти на синтетических корпусах (100, 1000, 5000 записей)
+python scripts/benchmark_similarity.py --sizes 100 1000 5000
+
+# Построение графиков по сохранённым отчётам в experiments/
+python scripts/plot_similarity.py
+
+# Профилирование запросов top-k через cProfile
+python scripts/profile_similarity.py
 ```
 
 | Код завершения | Значение |

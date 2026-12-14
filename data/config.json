@@ -1,6 +1,7 @@
 {
   "config_version": "1",
   "n": 3,
+  "method": "normalized",
   "exclude_template": true,
   "review_threshold": 0.3,
   "evidence_limit": 3,

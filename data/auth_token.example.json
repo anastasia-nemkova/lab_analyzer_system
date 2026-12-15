@@ -1,0 +1,6 @@
+{
+  "tokens": {
+    "student_token": {"role": "student", "subject": "student-001"},
+    "teacher_token": {"role": "teacher", "subject": "teacher-1", "assignments": ["assignment-01"]}
+  }
+}

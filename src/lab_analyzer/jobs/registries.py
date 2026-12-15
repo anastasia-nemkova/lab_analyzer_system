@@ -9,6 +9,7 @@ from lab_analyzer.jobs.adapters import (
 )
 from lab_analyzer.registry import AnalyzerRegistry
 
+
 def builtin_registry() -> AnalyzerRegistry:
     return default_registry()
 

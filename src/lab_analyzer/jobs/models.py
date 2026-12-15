@@ -14,6 +14,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Final
 
+
 class JobStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
@@ -59,20 +60,20 @@ ERROR_CANCELLED: Final = "cancelled"
 ERROR_INTERNAL: Final = "internal_error"
 
 class JobTransitionError(ValueError):
-    """Недопустимый переход статуса задания."""
+    """Недопустимый переход статуса задания"""
 
 class QueueFullError(RuntimeError):
-    """Очередь заполнена: новое задание не принято, сдача сохранена."""
+    """Очередь заполнена: новое задание не принято, сдача сохранена"""
 
 class ExecutorClosedError(RuntimeError):
-    """Исполнитель остановлен или не запущен."""
+    """Исполнитель остановлен или не запущен"""
 
 class UnknownAnalyzerError(LookupError):
-    """Запрошен незарегистрированный анализатор."""
+    """Запрошен незарегистрированный анализатор"""
 
 @dataclass(frozen=True, slots=True)
 class AnalysisJob:
-    """Задание на анализ сдачи выбранным анализатором и конфигурацией."""
+    """Задание на анализ сдачи выбранным анализатором и конфигурацией"""
 
     job_id: str
     submission_id: str

@@ -13,6 +13,7 @@ from lab_analyzer.models import (
     Submission,
 )
 
+
 def submission_to_dict(submission: Submission) -> dict[str, Any]:
     return asdict(submission)
 

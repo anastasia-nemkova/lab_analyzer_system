@@ -7,6 +7,7 @@ from lab_analyzer.errors import AnalysisFailure
 from lab_analyzer.jobs.backends import analyze_sync, encode_answer, load_factory
 from lab_analyzer.jobs.serialization import context_from_dict, submission_from_dict
 
+
 def main() -> int:
     raw_input = sys.stdin.read()
     if not raw_input:

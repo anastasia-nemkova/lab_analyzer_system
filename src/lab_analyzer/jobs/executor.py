@@ -74,7 +74,8 @@ class JobExecutor:
 
         self._pending: deque[AnalysisJob] = deque()
         self._reserved = 0
-        self._running_tasks: dict[str, asyncio.Task[None]] = {}
+        self._running_tasks: dict[str, asyncio.Task[None] | None] = {}
+        self._active_runner_tasks: dict[str, asyncio.Task[Any]] = {}
         self._finished_events: dict[str, asyncio.Event] = {}
         self._cancel_requested: set[str] = set()
         self._wakeup = asyncio.Event()
@@ -88,7 +89,7 @@ class JobExecutor:
 
     @property
     def running_count(self) -> int:
-        return len(self._running_tasks)
+        return sum(1 for t in self._running_tasks.values() if t is None or not t.done())
 
     @property
     def reserved_count(self) -> int:
@@ -162,31 +163,43 @@ class JobExecutor:
 
     async def cancel_running(self, job_id: str) -> bool:
         """Отменяет выполняющееся задание и ждёт фиксации его статуса"""
-        task = self._running_tasks.get(job_id)
         finished = self._finished_events.get(job_id)
-        if task is None or finished is None:
+        runner_task = self._active_runner_tasks.get(job_id)
+        if finished is None or runner_task is None:
             return False
         self._cancel_requested.add(job_id)
-        task.cancel()
+        inner_task = self._running_tasks.get(job_id)
+        if inner_task is not None and not inner_task.done():
+            inner_task.cancel()
+        elif not runner_task.done():
+            runner_task.cancel()
         await finished.wait()
         return True
 
     async def _worker_loop(self) -> None:
-        while True:
-            while not self._pending:
+        try:
+            while True:
+                while not self._pending:
+                    if self._closed:
+                        return
+                    self._wakeup.clear()
+                    if not self._pending and not self._closed:
+                        await self._wakeup.wait()
                 if self._closed:
                     return
-                self._wakeup.clear()
-                if not self._pending and not self._closed:
-                    await self._wakeup.wait()
-            if self._closed:
-                return
-            job = self._pending.popleft()
-            await self._run_job(job)
+                job = self._pending.popleft()
+                await self._run_job(job)
+        except asyncio.CancelledError:
+            raise
 
     async def _run_job(self, job: AnalysisJob) -> None:
         finished = asyncio.Event()
         self._finished_events[job.job_id] = finished
+        self._running_tasks[job.job_id] = None
+        current_runner = asyncio.current_task()
+        if current_runner is not None:
+            self._active_runner_tasks[job.job_id] = current_runner
+
         task: asyncio.Task[None] | None = None
         try:
             if job.job_id in self._cancel_requested:
@@ -197,8 +210,25 @@ class JobExecutor:
                 )
                 return
 
-            allowed = await self._safe_call(self._lifecycle.on_started(job))
+            try:
+                allowed = await self._safe_call(self._lifecycle.on_started(job))
+            except asyncio.CancelledError:
+                await self._safe_call(
+                    self._lifecycle.on_cancelled(
+                        job, ERROR_CANCELLED, "Задание отменено во время старта"
+                    )
+                )
+                raise
+
             if not allowed:
+                return
+
+            if job.job_id in self._cancel_requested:
+                await self._safe_call(
+                    self._lifecycle.on_cancelled(
+                        job, ERROR_CANCELLED, "Задание отменено до запуска обработчика"
+                    )
+                )
                 return
 
             task = asyncio.create_task(self._execute_with_timeout(job), name=f"job-{job.job_id}")
@@ -222,6 +252,7 @@ class JobExecutor:
                 if current is not None and current.cancelling() > 0:
                     raise
         finally:
+            self._active_runner_tasks.pop(job.job_id, None)
             self._running_tasks.pop(job.job_id, None)
             self._cancel_requested.discard(job.job_id)
             self._finished_events.pop(job.job_id, None)

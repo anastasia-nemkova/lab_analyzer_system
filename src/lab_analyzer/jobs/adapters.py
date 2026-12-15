@@ -82,7 +82,7 @@ class ControlledAnalyzer:
         self.entered.release()
         try:
             if self.mode == "error":
-                raise AnalysisFailure("Управляемая ошибка тестового адаптера")
+                raise AnalysisFailure("Ошибка тестового адаптера")
             if self.mode == "delay":
                 self.gate.wait(timeout=self._hang_cap)
             elif self.mode == "hang":

@@ -13,6 +13,7 @@ from lab_analyzer.jobs.models import (
     ERROR_ANALYSIS,
     ERROR_CANCELLED,
     ERROR_INTERNAL,
+    ERROR_INTERRUPTED,
     ERROR_TIMEOUT,
     AnalysisJob,
     ExecutorClosedError,
@@ -31,6 +32,8 @@ class JobLifecycle(Protocol):
     async def on_failed(self, job: AnalysisJob, code: str, message: str) -> None: ...
     async def on_timed_out(self, job: AnalysisJob, code: str, message: str) -> None: ...
     async def on_cancelled(self, job: AnalysisJob, code: str, message: str) -> None: ...
+    async def on_interrupted(self, job: AnalysisJob, code: str, message: str) -> None: ...
+    async def on_idle(self) -> None: ...
 
 class Reservation:
     """Зарезервированный слот в очереди; должен быть подтверждён (commit) или снят (release)"""
@@ -116,18 +119,24 @@ class JobExecutor:
 
     async def stop(self) -> None:
         """
-        Останавливает приём новых задач, отменяет выполняющиеся и дожидается завершения
+        Останавливает приём новых задач, прерывает выполняющиеся и дожидается завершения
         всех рабочих задач без оставления неуправляемых корутин.
         """
         self._closed = True
         self._pending.clear()
         self._wakeup.set()
 
-        running = list(self._running_tasks.values())
-        for task in running:
-            task.cancel()
-        if running:
-            await asyncio.gather(*running, return_exceptions=True)
+        inner_tasks = [t for t in self._running_tasks.values() if t is not None and not t.done()]
+        for t in inner_tasks:
+            t.cancel()
+
+        runner_tasks = [t for t in self._active_runner_tasks.values() if not t.done()]
+        for t in runner_tasks:
+            t.cancel()
+
+        all_active = [*inner_tasks, *runner_tasks]
+        if all_active:
+            await asyncio.gather(*all_active, return_exceptions=True)
 
         if self._workers:
             await asyncio.gather(*self._workers, return_exceptions=True)
@@ -240,14 +249,18 @@ class JobExecutor:
                 if not task.done():
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
-                message = (
-                    "Задание отменено во время выполнения"
-                    if was_requested
-                    else "Задание прервано при остановке исполнителя"
-                )
-                await self._safe_call(
-                    self._lifecycle.on_cancelled(job, ERROR_CANCELLED, message)
-                )
+                if was_requested:
+                    await self._safe_call(
+                        self._lifecycle.on_cancelled(
+                            job, ERROR_CANCELLED, "Задание отменено во время выполнения"
+                        )
+                    )
+                else:
+                    await self._safe_call(
+                        self._lifecycle.on_interrupted(
+                            job, ERROR_INTERRUPTED, "Задание прервано при остановке исполнителя"
+                        )
+                    )
                 current = asyncio.current_task()
                 if current is not None and current.cancelling() > 0:
                     raise
@@ -257,6 +270,8 @@ class JobExecutor:
             self._cancel_requested.discard(job.job_id)
             self._finished_events.pop(job.job_id, None)
             finished.set()
+            if not self._closed:
+                await self._safe_call(self._lifecycle.on_idle())
 
     async def _execute_with_timeout(self, job: AnalysisJob) -> None:
         try:

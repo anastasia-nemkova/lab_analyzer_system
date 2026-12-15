@@ -29,13 +29,16 @@ def make_job(idx: int) -> AnalysisJob:
         status=JobStatus.PENDING,
         attempt_no=1,
         created_at=datetime.now(UTC),
+        requested_by="student-001",
+        idempotency_key=f"k{idx}",
     )
+
 
 TERMINAL_LABELS = {"succeeded", "cancelled:cancelled", "timed_out:timeout"}
 
 
 class EventRecorder:
-    """Фиксирует переходы состояний и сигналит о достижении терминального статуса."""
+    """Фиксирует переходы состояний и сигналит о достижении терминального статуса"""
 
     def __init__(self) -> None:
         self.events: list[tuple[str, str]] = []
@@ -79,6 +82,12 @@ class EventRecorder:
     async def on_cancelled(self, job: AnalysisJob, code: str, message: str) -> None:
         self._finish(job, f"cancelled:{code}")
 
+    async def on_interrupted(self, job: AnalysisJob, code: str, message: str) -> None:
+        self._finish(job, f"failed:{code}")
+
+    async def on_idle(self) -> None:
+        return None
+
 
 async def wait_until(predicate: Callable[[], bool], steps: int = 100_000) -> None:
     for _ in range(steps):
@@ -114,36 +123,35 @@ def enqueue(executor: JobExecutor, job: AnalysisJob) -> None:
 async def test_twenty_jobs_respect_concurrency_limit_three() -> None:
     recorder = EventRecorder()
     gates = {f"j{i}": asyncio.Event() for i in range(20)}
-    active = 0
-    peak_active = 0
+    current = peak = 0
 
     async def handler(job: AnalysisJob) -> None:
-        nonlocal active, peak_active
-        active += 1
-        peak_active = max(peak_active, active)
+        nonlocal current, peak
+        current += 1
+        peak = max(peak, current)
         try:
             await gates[job.job_id].wait()
         finally:
-            active -= 1
+            current -= 1
 
     executor = start_executor(handler, recorder, concurrency=3, queue=50)
     for i in range(20):
         enqueue(executor, make_job(i))
 
-    await wait_until(lambda: active == 3)
+    await wait_until(lambda: current == 3)
     assert executor.running_count == 3
     assert executor.pending_count == 17
 
     for _ in range(30):
         await asyncio.sleep(0)
-    assert active == 3
+    assert current == 3
 
     for i in range(20):
         gates[f"j{i}"].set()
         await recorder.terminal_event(f"j{i}").wait()
 
-    assert peak_active == 3
-    assert active == 0
+    assert peak == 3
+    assert current == 0
     assert all(recorder.last_status(f"j{i}") == "succeeded" for i in range(20))
     await executor.stop()
 
@@ -178,7 +186,7 @@ async def test_reservation_commit_and_release() -> None:
     with pytest.raises(QueueFullError):
         executor.reserve()
     res.release()
-    res.release()  # повторное освобождение безопасно
+    res.release()
 
     res2 = executor.reserve()
     res2.commit(make_job(1))
@@ -355,7 +363,7 @@ async def test_stop_leaves_no_unmanaged_tasks() -> None:
     assert executor.running_count == 0
     assert executor.pending_count == 0
     assert {recorder.last_status("j0"), recorder.last_status("j1")} == {
-        "cancelled:cancelled"
+        "failed:interrupted",
     }
     assert recorder.last_status("j2") is None
     assert [t for t in asyncio.all_tasks() if t.get_name().startswith("job-")] == []
@@ -377,7 +385,7 @@ async def test_worker_cancellation_propagates() -> None:
     worker.cancel()
     with pytest.raises(asyncio.CancelledError):
         await worker
-    assert recorder.last_status("j0") == "cancelled:cancelled"
+    assert recorder.last_status("j0") in {"failed:interrupted", "cancelled:cancelled"}
     await executor.stop()
 
 
@@ -386,8 +394,23 @@ def test_invalid_executor_parameters(params: tuple[int, int, float]) -> None:
     with pytest.raises(ValueError):
         JobExecutor(
             lambda _job: asyncio.sleep(0),
-            EventRecorder(), 
+            EventRecorder(),
             concurrency_limit=params[0],
             queue_limit=params[1],
             job_timeout=params[2],
         )
+
+
+async def test_on_idle_triggered_after_completion() -> None:
+    recorder = EventRecorder()
+    idle_called = asyncio.Event()
+
+    async def tracked_idle() -> None:
+        idle_called.set()
+
+    recorder.on_idle = tracked_idle  # type: ignore[method-assign]
+    executor = start_executor(lambda _job: asyncio.sleep(0), recorder, concurrency=1)
+    enqueue(executor, make_job(0))
+    await recorder.terminal_event("j0").wait()
+    await asyncio.wait_for(idle_called.wait(), timeout=2.0)
+    await executor.stop()

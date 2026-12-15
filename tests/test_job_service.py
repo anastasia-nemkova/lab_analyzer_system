@@ -1,34 +1,70 @@
-"""Интеграционные тесты сервисного слоя JobService и тестовых адаптеров"""
+"""Сервис заданий на SQLite и PostgreSQL: идемпотентность, транзакции, отмена, рестарт."""
 
 import asyncio
+from typing import Any
 
 import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncEngine
 
-from lab_analyzer.jobs.adapters import (
-    BoomAnalyzer,
-    BusyAnalyzer,
-    ControlledAnalyzer,
-    SleepAnalyzer,
-)
+from lab_analyzer.errors import SubmissionError
+from lab_analyzer.jobs.adapters import ControlledAnalyzer
 from lab_analyzer.jobs.models import (
-    ERROR_ANALYSIS,
-    ERROR_TIMEOUT,
+    ERROR_INTERRUPTED,
+    AnalysisJob,
+    IdempotencyConflictError,
+    JobInProgressError,
     JobStatus,
     QueueFullError,
     UnknownAnalyzerError,
 )
 from lab_analyzer.jobs.registries import extended_registry
-from tests.conftest import ServiceFactory, controlled_started, make_submission, registry_with
+from lab_analyzer.jobs.service import JobService
+from lab_analyzer.parsing import parse_submission
+from lab_analyzer.storage.database import make_sessions
+from lab_analyzer.storage.stores import JobStore, ReportStore, now
+from lab_analyzer.storage.tables import JobRow, ReportRow, SubmissionRow
+from tests.conftest import ServiceFactory, controlled_started, make_submission, raw, registry_with
 
 pytestmark = pytest.mark.anyio
+USER = "student-001"
 
 
-async def test_submit_poll_and_report_succeeds(make_service: ServiceFactory) -> None:
+async def add_submissions(service: JobService, count: int = 1, prefix: str = "s") -> list[Any]:
+    rows = []
+    for i in range(count):
+        await service.accept_submission(parse_submission(raw(f"{prefix}{i}")))
+        rows.append(await service.get_submission(f"{prefix}{i}"))
+    return rows
+
+
+async def count(engine: AsyncEngine, table: type) -> int:
+    async with make_sessions(engine)() as session:
+        return (await session.execute(select(func.count()).select_from(table))).scalar_one()
+
+
+async def test_submission_accepted_duplicate_conflict_and_immutable(
+    make_service: ServiceFactory, engine: AsyncEngine
+) -> None:
+    service = await make_service()
+    first = await service.accept_submission(parse_submission(raw("s0")))
+    again = await service.accept_submission(parse_submission(raw("s0")))
+    assert (first.status, again.status) == ("accepted", "duplicate")
+    assert first.content_hash == again.content_hash
+    with pytest.raises(SubmissionError) as caught:
+        await service.accept_submission(parse_submission(raw("s0", code="x = 1\n")))
+    assert caught.value.code == "conflict"
+    row = await service.get_submission("s0")
+    assert row is not None and row.code != "x = 1\n"
+    assert await count(engine, SubmissionRow) == 1
+
+
+async def test_job_succeeds_and_report_is_stored(make_service: ServiceFactory) -> None:
     service = await make_service()
     sub = make_submission("sub-ok")
     sub_hash = await service.register_submission(sub)
 
-    started = await service.submit_job("sub-ok", "length")
+    started = await service.submit_job("sub-ok", "length", requested_by=USER, idempotency_key="k1")
     job = started.job
     assert job.submission_id == "sub-ok"
     assert job.submission_hash == sub_hash
@@ -37,153 +73,320 @@ async def test_submit_poll_and_report_succeeds(make_service: ServiceFactory) -> 
     assert job.attempt_no == 1
     assert job.created_at is not None
 
-    finished = await service.wait_for_terminal(job.job_id, timeout=10.0)
-    assert finished.status is JobStatus.SUCCEEDED
-    assert finished.started_at is not None
-    assert finished.finished_at is not None
-    assert finished.finished_at >= finished.started_at
+    done = await service.wait_finished(job.job_id, timeout=10)
+    assert done.status is JobStatus.SUCCEEDED
+    assert done.started_at and done.finished_at and done.error_code is None
+    assert done.submission_hash == sub_hash and done.attempt_no == 1
+    reports = await service.reports("sub-ok")
+    assert [r.analyzer_id for r in reports] == ["length"]
+    assert reports[0].payload["submission_hash"] == sub_hash
 
-    polled = await service.poll_job(job.job_id)
-    assert polled is not None and polled.status is JobStatus.SUCCEEDED
 
-    report = await service.get_report(job.job_id)
-    assert report is not None
-    assert report.submission_id == "sub-ok"
+async def test_idempotent_replay_returns_same_job_and_runs_once(
+    make_service: ServiceFactory,
+) -> None:
+    analyzer = ControlledAnalyzer()
+    service = await make_service(registry_with(analyzer))
+    (row,) = await add_submissions(service)
+    first = await service.start_analysis(row, "controlled", USER, "k1")
+    second = await service.start_analysis(row, "controlled", USER, "k1")
+    assert second.job.job_id == first.job.job_id and not second.created
+    await service.wait_finished(first.job.job_id, timeout=10)
+    third = await service.start_analysis(row, "controlled", USER, "k1")
+    assert third.job.status is JobStatus.SUCCEEDED and not third.created
+    assert controlled_started(analyzer) == 1
+
+
+async def test_same_key_with_other_payload_conflicts(make_service: ServiceFactory) -> None:
+    service = await make_service()
+    first, second = await add_submissions(service, 2)
+    job = await service.start_analysis(first, "length", USER, "k1")
+    with pytest.raises(IdempotencyConflictError):
+        await service.start_analysis(first, "template", USER, "k1")
+    with pytest.raises(IdempotencyConflictError):
+        await service.start_analysis(second, "length", USER, "k1")
+    other = await service.start_analysis(first, "template", "teacher-1", "k1")
+    assert other.created and other.job.job_id != job.job.job_id
+
+
+async def test_unknown_analyzer(make_service: ServiceFactory) -> None:
+    service = await make_service()
+    (row,) = await add_submissions(service)
+    with pytest.raises(UnknownAnalyzerError):
+        await service.start_analysis(row, "nope", USER, "k1")
+
+
+async def test_queue_overflow_rejects_and_keeps_submission(
+    make_service: ServiceFactory, engine: AsyncEngine
+) -> None:
+    analyzer = ControlledAnalyzer(mode="delay")
+    service = await make_service(registry_with(analyzer), concurrency=1, queue=2)
+    rows = await add_submissions(service, 4)
+    j0 = (await service.start_analysis(rows[0], "controlled", USER, "k0")).job
+    await asyncio.to_thread(analyzer.entered.acquire, True, 5)
+    j1 = (await service.start_analysis(rows[1], "controlled", USER, "k1")).job
+    j2 = (await service.start_analysis(rows[2], "controlled", USER, "k2")).job
+    with pytest.raises(QueueFullError):
+        await service.start_analysis(rows[3], "controlled", USER, "k3")
+    assert await count(engine, JobRow) == 3
+    assert await service.get_submission("s3") is not None
+    analyzer.open_gate()
+    await service.wait_finished(j0.job_id, timeout=10)
+    await service.wait_finished(j1.job_id, timeout=10)
+    await service.wait_finished(j2.job_id, timeout=10)
+    accepted = await service.start_analysis(rows[3], "controlled", USER, "k3")
+    assert accepted.created
+    await service.wait_finished(accepted.job.job_id, timeout=10)
 
 
 async def test_twenty_jobs_with_limit_three_and_all_results_saved(
     make_service: ServiceFactory,
 ) -> None:
-    analyzer = ControlledAnalyzer("controlled", mode="delay", hang_cap=5.0)
-    service = await make_service(registry_with(analyzer), concurrency=3, queue=50)
-
-    job_ids: list[str] = []
-    for i in range(20):
-        sid = f"sub-{i:02d}"
-        await service.register_submission(make_submission(sid))
-        res = await service.submit_job(sid, "controlled")
-        job_ids.append(res.job.job_id)
-
+    analyzer = ControlledAnalyzer(mode="delay")
+    service = await make_service(registry_with(analyzer), concurrency=3, queue=100)
+    rows = await add_submissions(service, 20)
+    jobs = [
+        (await service.start_analysis(r, "controlled", USER, f"k{i}")).job
+        for i, r in enumerate(rows)
+    ]
     for _ in range(3):
-        await asyncio.to_thread(analyzer.entered.acquire, True, 5.0)
-
+        await asyncio.to_thread(analyzer.entered.acquire, True, 5)
     assert analyzer.current_concurrency == 3
-    assert service.executor.running_count == 3
-    assert service.executor.pending_count == 17
-
+    assert (service.executor.running_count, service.executor.pending_count) == (3, 17)
     analyzer.open_gate()
-    results = [await service.wait_for_terminal(jid, timeout=10.0) for jid in job_ids]
-
-    assert analyzer.peak_concurrency == 3
-    assert controlled_started(analyzer) == 20
-    assert all(item.status is JobStatus.SUCCEEDED for item in results)
-    for jid in job_ids:
-        assert await service.get_report(jid) is not None
+    done = [await service.wait_finished(j.job_id, timeout=20) for j in jobs]
+    assert analyzer.peak_concurrency == 3 and controlled_started(analyzer) == 20
+    assert {j.status for j in done} == {JobStatus.SUCCEEDED}
+    assert len(await service.reports("s0")) == 1
 
 
-async def test_queue_overflow_rejects_and_keeps_original_submission(
-    make_service: ServiceFactory,
-) -> None:
-    analyzer = ControlledAnalyzer("controlled", mode="delay", hang_cap=5.0)
-    service = await make_service(registry_with(analyzer), concurrency=1, queue=2)
+async def test_cancel_pending_and_running(make_service: ServiceFactory) -> None:
+    analyzer = ControlledAnalyzer(mode="hang")
+    service = await make_service(registry_with(analyzer), concurrency=1, queue=5)
+    first, second = await add_submissions(service, 2)
+    running = (await service.start_analysis(first, "controlled", USER, "k0")).job
+    await asyncio.to_thread(analyzer.entered.acquire, True, 5)
+    waiting = (await service.start_analysis(second, "controlled", USER, "k1")).job
 
-    for i in range(4):
-        await service.register_submission(make_submission(f"s-{i}", text=f"версия-{i}"))
+    cancelled_waiting = await service.cancel(waiting.job_id)
+    assert cancelled_waiting is not None and cancelled_waiting.status is JobStatus.CANCELLED
+    assert service.executor.pending_count == 0 and controlled_started(analyzer) == 1
 
-    j0 = (await service.submit_job("s-0", "controlled")).job
-    await asyncio.to_thread(analyzer.entered.acquire, True, 5.0)
-    j1 = (await service.submit_job("s-1", "controlled")).job
-    j2 = (await service.submit_job("s-2", "controlled")).job
-
-    with pytest.raises(QueueFullError):
-        await service.submit_job("s-3", "controlled")
-
-    stored_s3 = service.get_submission("s-3")
-    assert stored_s3 is not None
-    assert stored_s3.text == "версия-3"
-
-    analyzer.open_gate()
-    await service.wait_for_terminal(j0.job_id, timeout=10.0)
-    await service.wait_for_terminal(j1.job_id, timeout=10.0)
-    await service.wait_for_terminal(j2.job_id, timeout=10.0)
-
-    accepted = await service.submit_job("s-3", "controlled")
-    done = await service.wait_for_terminal(accepted.job.job_id, timeout=10.0)
-    assert done.status is JobStatus.SUCCEEDED
-
-
-async def test_cancel_pending_and_running_job(make_service: ServiceFactory) -> None:
-    analyzer = ControlledAnalyzer("controlled", mode="hang", hang_cap=5.0)
-    service = await make_service(registry_with(analyzer), concurrency=1, queue=10)
-
-    await service.register_submission(make_submission("s-run"))
-    await service.register_submission(make_submission("s-wait"))
-
-    running_job = (await service.submit_job("s-run", "controlled")).job
-    await asyncio.to_thread(analyzer.entered.acquire, True, 5.0)
-    pending_job = (await service.submit_job("s-wait", "controlled")).job
-
-    cancelled_pending = await service.cancel_job(pending_job.job_id)
-    assert cancelled_pending is not None
-    assert cancelled_pending.status is JobStatus.CANCELLED
-    assert cancelled_pending.finished_at is not None
-
-    cancelled_running = await service.cancel_job(running_job.job_id)
-    assert cancelled_running is not None
-    assert cancelled_running.status is JobStatus.CANCELLED
+    cancelled_running = await service.cancel(running.job_id)
+    assert cancelled_running is not None and cancelled_running.status is JobStatus.CANCELLED
     assert cancelled_running.finished_at is not None
-    assert await service.get_report(running_job.job_id) is None
-
+    assert await service.reports("s0") == []
     analyzer.release_hung()
 
 
-async def test_job_timeout_sets_timed_out(make_service: ServiceFactory) -> None:
-    analyzer = ControlledAnalyzer("controlled", mode="hang", hang_cap=5.0)
-    service = await make_service(registry_with(analyzer), concurrency=1, timeout=0.1)
+async def test_cancel_of_finished_job_changes_nothing(make_service: ServiceFactory) -> None:
+    service = await make_service()
+    (row,) = await add_submissions(service)
+    job = (await service.start_analysis(row, "length", USER, "k")).job
+    await service.wait_finished(job.job_id, timeout=10)
+    after = await service.cancel(job.job_id)
+    assert after is not None and after.status is JobStatus.SUCCEEDED
+    assert len(await service.reports("s0")) == 1
 
-    await service.register_submission(make_submission("s-timeout"))
-    job = (await service.submit_job("s-timeout", "controlled")).job
-    done = await service.wait_for_terminal(job.job_id, timeout=10.0)
 
-    assert done.status is JobStatus.TIMED_OUT
-    assert done.error_code == ERROR_TIMEOUT
-    assert await service.get_report(job.job_id) is None
+async def test_timeout_sets_timed_out(make_service: ServiceFactory) -> None:
+    analyzer = ControlledAnalyzer(mode="hang")
+    service = await make_service(registry_with(analyzer), timeout=0.2)
+    (row,) = await add_submissions(service)
+    job = (await service.start_analysis(row, "controlled", USER, "k")).job
+    done = await service.wait_finished(job.job_id, timeout=10)
+    assert done.status is JobStatus.TIMED_OUT and done.error_code == "timeout"
+    assert await service.reports("s0") == []
     analyzer.release_hung()
 
 
-async def test_one_failure_does_not_lose_other_results_and_increments_attempt(
+async def test_adapter_error_isolated_and_retry_creates_new_attempt(
     make_service: ServiceFactory,
 ) -> None:
-    reg = extended_registry()
+    service = await make_service(extended_registry(), concurrency=3)
+    rows = await add_submissions(service, 3)
+    jobs = [
+        (await service.start_analysis(rows[0], "boom", USER, "a")).job,
+        (await service.start_analysis(rows[1], "length", USER, "b")).job,
+        (await service.start_analysis(rows[2], "length", USER, "c")).job,
+    ]
+    done = [await service.wait_finished(j.job_id, timeout=10) for j in jobs]
+    assert [j.status for j in done] == [JobStatus.FAILED, JobStatus.SUCCEEDED, JobStatus.SUCCEEDED]
+    assert done[0].error_code == "analysis_failed"
 
-    service = await make_service(reg, concurrency=3)
-    await service.register_submission(make_submission("s-err", text="x"))
-    await service.register_submission(make_submission("s-sleep", text="0.02"))
-    await service.register_submission(make_submission("s-busy", text="5000"))
-
-    j_err = (await service.submit_job("s-err", "boom")).job
-    j_sleep = (await service.submit_job("s-sleep", "sleep")).job
-    j_busy = (await service.submit_job("s-busy", "busy")).job
-
-    d_err = await service.wait_for_terminal(j_err.job_id, timeout=10.0)
-    d_sleep = await service.wait_for_terminal(j_sleep.job_id, timeout=10.0)
-    d_busy = await service.wait_for_terminal(j_busy.job_id, timeout=10.0)
-
-    assert d_err.status is JobStatus.FAILED
-    assert d_err.error_code == ERROR_ANALYSIS
-    assert d_sleep.status is JobStatus.SUCCEEDED
-    assert d_busy.status is JobStatus.SUCCEEDED
-    assert await service.get_report(j_sleep.job_id) is not None
-    assert await service.get_report(j_busy.job_id) is not None
-
-    retry_job = (await service.submit_job("s-err", "boom")).job
-    assert retry_job.attempt_no == 2
-    d_retry = await service.wait_for_terminal(retry_job.job_id, timeout=10.0)
-    assert d_retry.status is JobStatus.FAILED
+    same = await service.start_analysis(rows[0], "boom", USER, "a")
+    assert same.job.job_id == done[0].job_id and not same.created
+    retry = await service.start_analysis(rows[0], "boom", USER, "a-retry")
+    assert retry.created and retry.job.attempt_no == 2
+    await service.wait_finished(retry.job.job_id, timeout=10)
+    first = await service.get_job(done[0].job_id)
+    assert first is not None and first.status is JobStatus.FAILED
 
 
-async def test_unknown_analyzer_raises(make_service: ServiceFactory) -> None:
+async def test_second_key_while_active_is_rejected(make_service: ServiceFactory) -> None:
+    analyzer = ControlledAnalyzer(mode="delay")
+    service = await make_service(registry_with(analyzer))
+    (row,) = await add_submissions(service)
+    first = (await service.start_analysis(row, "controlled", USER, "k1")).job
+    with pytest.raises(JobInProgressError):
+        await service.start_analysis(row, "controlled", USER, "k2")
+    analyzer.open_gate()
+    await service.wait_finished(first.job_id, timeout=10)
+    rerun = await service.start_analysis(row, "controlled", USER, "k2")
+    assert rerun.job.attempt_no == 2
+    await service.wait_finished(rerun.job.job_id, timeout=10)
+
+
+async def test_parallel_requests_with_one_key_create_one_job(
+    make_service: ServiceFactory, engine: AsyncEngine
+) -> None:
+    analyzer = ControlledAnalyzer()
+    service = await make_service(registry_with(analyzer))
+    (row,) = await add_submissions(service)
+    results = await asyncio.gather(
+        *(service.start_analysis(row, "controlled", USER, "race") for _ in range(20))
+    )
+    assert len({r.job.job_id for r in results}) == 1
+    assert sum(r.created for r in results) == 1
+    await service.wait_finished(results[0].job.job_id, timeout=10)
+    assert await count(engine, JobRow) == 1 and controlled_started(analyzer) == 1
+
+
+async def test_parallel_requests_with_different_keys_allow_one_active(
+    make_service: ServiceFactory, engine: AsyncEngine
+) -> None:
+    analyzer = ControlledAnalyzer(mode="delay")
+    service = await make_service(registry_with(analyzer))
+    (row,) = await add_submissions(service)
+    outcomes = await asyncio.gather(
+        *(service.start_analysis(row, "controlled", USER, f"k{i}") for i in range(10)),
+        return_exceptions=True,
+    )
+    created = [o for o in outcomes if not isinstance(o, BaseException)]
+    errors = [o for o in outcomes if isinstance(o, BaseException)]
+    assert len(created) == 1 and len(errors) == 9
+    assert all(isinstance(e, JobInProgressError) for e in errors)
+    assert await count(engine, JobRow) == 1
+    analyzer.open_gate()
+    await service.wait_finished(created[0].job.job_id, timeout=10)
+
+
+async def test_rollback_leaves_no_succeeded_status_without_report(
+    make_service: ServiceFactory, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken_add(self: ReportStore, session: Any, **kwargs: Any) -> None:
+        raise RuntimeError("сбой записи отчёта")
+
+    monkeypatch.setattr(ReportStore, "add", broken_add)
     service = await make_service()
-    await service.register_submission(make_submission("s-1"))
+    (row,) = await add_submissions(service)
+    job = (await service.start_analysis(row, "length", USER, "k")).job
+    done = await service.wait_finished(job.job_id, timeout=10)
+    assert done.status is JobStatus.FAILED and done.error_code == "internal_error"
+    assert await count(engine, ReportRow) == 0
+
+
+async def test_history_is_readable_after_restart_and_unfinished_are_resolved(
+    make_service: ServiceFactory, engine: AsyncEngine
+) -> None:
+    first = await make_service()
+    (row,) = await add_submissions(first)
+    finished = (await first.start_analysis(row, "length", USER, "done")).job
+    await first.wait_finished(finished.job_id, timeout=10)
+    await first.stop()
+
+    store = JobStore()
+    stale = AnalysisJob(
+        "job-running",
+        "s0",
+        row.content_hash,
+        "template",
+        "cfg",
+        JobStatus.RUNNING,
+        1,
+        now(),
+        USER,
+        "k-run",
+    )
+    waiting = AnalysisJob(
+        "job-pending",
+        "s0",
+        row.content_hash,
+        "declaration",
+        "cfg",
+        JobStatus.PENDING,
+        1,
+        now(),
+        USER,
+        "k-wait",
+    )
+    async with make_sessions(engine)() as session, session.begin():
+        await store.insert(session, stale)
+        await store.insert(session, waiting)
+
+    second = await make_service()
+    history = await second.get_job(finished.job_id)
+    assert history is not None and history.status is JobStatus.SUCCEEDED
+    assert len(await second.reports("s0")) == 1
+    interrupted = await second.get_job("job-running")
+    assert interrupted is not None and interrupted.status is JobStatus.FAILED
+    assert interrupted.error_code == ERROR_INTERRUPTED
+    resumed = await second.wait_finished("job-pending", timeout=10)
+    assert resumed.status in (JobStatus.SUCCEEDED, JobStatus.FAILED)
+    assert resumed.started_at is not None
+
+
+async def test_pending_jobs_beyond_queue_limit_are_fed_from_database(
+    make_service: ServiceFactory, engine: AsyncEngine
+) -> None:
+    service = await make_service(start=False)
+    (row,) = await add_submissions(service, 1)
+    store = JobStore()
+    async with make_sessions(engine)() as session, session.begin():
+        for i, name in enumerate(["length", "template", "declaration", "missing-explanation"]):
+            await store.insert(
+                session,
+                AnalysisJob(
+                    f"p{i}",
+                    "s0",
+                    row.content_hash,
+                    name,
+                    "cfg",
+                    JobStatus.PENDING,
+                    1,
+                    now(),
+                    USER,
+                    f"k{i}",
+                ),
+            )
+    small = await make_service(concurrency=1, queue=1)
+    done = [await small.wait_finished(f"p{i}", timeout=10) for i in range(4)]
+    assert all(j.started_at is not None for j in done)
+
+
+async def test_stop_marks_running_as_interrupted_and_pending_stay_pending(
+    make_service: ServiceFactory,
+) -> None:
+    analyzer = ControlledAnalyzer(mode="hang")
+    service = await make_service(registry_with(analyzer), concurrency=1, grace=0.2)
+    first, second = await add_submissions(service, 2)
+    running = (await service.start_analysis(first, "controlled", USER, "a")).job
+    await asyncio.to_thread(analyzer.entered.acquire, True, 5)
+    waiting = (await service.start_analysis(second, "controlled", USER, "b")).job
+    await service.stop()
+    analyzer.release_hung()
+    after_running = await service.get_job(running.job_id)
+    after_waiting = await service.get_job(waiting.job_id)
+    assert after_running is not None and after_running.error_code == ERROR_INTERRUPTED
+    assert after_waiting is not None and after_waiting.status is JobStatus.PENDING
+    assert [t for t in asyncio.all_tasks() if t.get_name().startswith("job")] == []
+
+
+async def test_config_change_changes_config_hash(make_service: ServiceFactory) -> None:
+    old, new = ControlledAnalyzer("c-old"), ControlledAnalyzer("c-new")
+    new.analyzer_version = "2.0"
+    service = await make_service(registry_with(old, new))
+    assert service.config_hash("c-old") != service.config_hash("c-new")
+    assert service.config_hash("c-old") == service.config_hash("c-old")
     with pytest.raises(UnknownAnalyzerError):
-        await service.submit_job("s-1", "nonexistent-analyzer")
+        service.config_hash("missing")

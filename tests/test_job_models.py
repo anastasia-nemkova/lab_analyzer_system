@@ -92,3 +92,37 @@ def test_valid_transitions_and_timestamps() -> None:
 def test_forbidden_transitions_raise(source: JobStatus, target: JobStatus) -> None:
     with pytest.raises(JobTransitionError):
         _make_job(source).transition_to(target, at=datetime.now(UTC))
+
+
+def test_failed_transition_records_error_metadata() -> None:
+    t_start = datetime(2026, 12, 15, 10, 0, 1, tzinfo=UTC)
+    t_end = t_start + timedelta(seconds=1)
+    running = _make_job(JobStatus.PENDING).transition_to(JobStatus.RUNNING, at=t_start)
+    failed = running.transition_to(
+        JobStatus.FAILED,
+        at=t_end,
+        error_code="analysis_failed",
+        error_message="Сбой анализатора",
+    )
+    assert failed.status is JobStatus.FAILED
+    assert failed.error_code == "analysis_failed"
+    assert failed.error_message == "Сбой анализатора"
+    assert failed.finished_at == t_end
+    assert failed.is_terminal
+
+
+def test_job_carries_requester_and_idempotency_key() -> None:
+    job = AnalysisJob(
+        job_id="job-idem",
+        submission_id="sub-1",
+        submission_hash="hash-1",
+        analyzer_id="length",
+        config_hash="cfg-1",
+        status=JobStatus.PENDING,
+        attempt_no=1,
+        created_at=datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC),
+        requested_by="student-001",
+        idempotency_key="idem-42",
+    )
+    assert job.requested_by == "student-001"
+    assert job.idempotency_key == "idem-42"

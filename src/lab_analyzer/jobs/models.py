@@ -58,6 +58,7 @@ ERROR_ANALYSIS: Final = "analysis_failed"
 ERROR_TIMEOUT: Final = "timeout"
 ERROR_CANCELLED: Final = "cancelled"
 ERROR_INTERNAL: Final = "internal_error"
+ERROR_INTERRUPTED: Final = "interrupted"
 
 class JobTransitionError(ValueError):
     """Недопустимый переход статуса задания"""
@@ -71,9 +72,15 @@ class ExecutorClosedError(RuntimeError):
 class UnknownAnalyzerError(LookupError):
     """Запрошен незарегистрированный анализатор"""
 
+class IdempotencyConflictError(RuntimeError):
+    """Тот же ключ идемпотентности использован с другой нагрузкой"""
+
+class JobInProgressError(RuntimeError):
+    """Для той же сдачи, анализатора и конфигурации уже есть активное задание"""
+
 @dataclass(frozen=True, slots=True)
 class AnalysisJob:
-    """Задание на анализ сдачи выбранным анализатором и конфигурацией"""
+    """Одна попытка анализа сдачи выбранным анализатором и конфигурацией"""
 
     job_id: str
     submission_id: str
@@ -83,6 +90,8 @@ class AnalysisJob:
     status: JobStatus
     attempt_no: int
     created_at: datetime
+    requested_by: str = ""
+    idempotency_key: str = ""
     started_at: datetime | None = None
     finished_at: datetime | None = None
     error_code: str | None = None

@@ -1,0 +1,288 @@
+{
+  "environment": {
+    "python": "3.12.15",
+    "platform": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+    "cpu_count": 16
+  },
+  "jobs": 60,
+  "repeats": 3,
+  "failing_every": 10,
+  "results": [
+    {
+      "db": "sqlite",
+      "workload": "io",
+      "mode": "direct",
+      "wall": 2.727754660998471,
+      "throughput": 21.996113088131438,
+      "errors": 6,
+      "limit": 1
+    },
+    {
+      "db": "sqlite",
+      "workload": "io",
+      "mode": "sequential",
+      "limit": 1,
+      "wall": 3.5731675009956234,
+      "throughput": 16.79182405618591,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        3.57,
+        3.593,
+        3.573
+      ]
+    },
+    {
+      "db": "sqlite",
+      "workload": "io",
+      "mode": "threads-4",
+      "limit": 4,
+      "wall": 1.1118250290019205,
+      "throughput": 53.96532586954054,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        1.112,
+        1.091,
+        1.15
+      ]
+    },
+    {
+      "db": "sqlite",
+      "workload": "io",
+      "mode": "threads-8",
+      "limit": 8,
+      "wall": 0.8954172979938448,
+      "throughput": 67.00786341120299,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        0.96,
+        0.892,
+        0.895
+      ]
+    },
+    {
+      "db": "sqlite",
+      "workload": "io",
+      "mode": "processes-4",
+      "limit": 4,
+      "wall": 3.7246811149962014,
+      "throughput": 16.108761568454753,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        3.725,
+        3.696,
+        3.909
+      ]
+    },
+    {
+      "db": "sqlite",
+      "workload": "cpu",
+      "mode": "direct",
+      "wall": 1.934069898998132,
+      "throughput": 31.022663674710316,
+      "errors": 6,
+      "limit": 1
+    },
+    {
+      "db": "sqlite",
+      "workload": "cpu",
+      "mode": "sequential",
+      "limit": 1,
+      "wall": 2.833973150001839,
+      "throughput": 21.17168964708119,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        2.917,
+        2.779,
+        2.834
+      ]
+    },
+    {
+      "db": "sqlite",
+      "workload": "cpu",
+      "mode": "threads-4",
+      "limit": 4,
+      "wall": 2.8223029159998987,
+      "throughput": 21.25923466962189,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        2.692,
+        2.822,
+        2.924
+      ]
+    },
+    {
+      "db": "sqlite",
+      "workload": "cpu",
+      "mode": "threads-8",
+      "limit": 8,
+      "wall": 2.902222680997511,
+      "throughput": 20.673809901925807,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        3.012,
+        2.902,
+        2.803
+      ]
+    },
+    {
+      "db": "sqlite",
+      "workload": "cpu",
+      "mode": "processes-4",
+      "limit": 4,
+      "wall": 4.043530767004995,
+      "throughput": 14.83851699351392,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        4.044,
+        3.887,
+        4.111
+      ]
+    },
+    {
+      "db": "postgresql",
+      "workload": "io",
+      "mode": "direct",
+      "wall": 2.728192766997381,
+      "throughput": 21.99258084905611,
+      "errors": 6,
+      "limit": 1
+    },
+    {
+      "db": "postgresql",
+      "workload": "io",
+      "mode": "sequential",
+      "limit": 1,
+      "wall": 3.888947717001429,
+      "throughput": 15.428338040569743,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        3.889,
+        3.879,
+        3.936
+      ]
+    },
+    {
+      "db": "postgresql",
+      "workload": "io",
+      "mode": "threads-4",
+      "limit": 4,
+      "wall": 1.0584665030037286,
+      "throughput": 56.685780636166854,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        1.027,
+        1.058,
+        1.075
+      ]
+    },
+    {
+      "db": "postgresql",
+      "workload": "io",
+      "mode": "threads-8",
+      "limit": 8,
+      "wall": 0.8173885659998632,
+      "throughput": 73.40450123204934,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        0.86,
+        0.817,
+        0.787
+      ]
+    },
+    {
+      "db": "postgresql",
+      "workload": "io",
+      "mode": "processes-4",
+      "limit": 4,
+      "wall": 4.2457293330007815,
+      "throughput": 14.131847627129215,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        3.749,
+        4.331,
+        4.246
+      ]
+    },
+    {
+      "db": "postgresql",
+      "workload": "cpu",
+      "mode": "direct",
+      "wall": 2.134363885001221,
+      "throughput": 28.11142018548804,
+      "errors": 6,
+      "limit": 1
+    },
+    {
+      "db": "postgresql",
+      "workload": "cpu",
+      "mode": "sequential",
+      "limit": 1,
+      "wall": 3.320805270996061,
+      "throughput": 18.067906758652928,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        3.416,
+        3.321,
+        2.993
+      ]
+    },
+    {
+      "db": "postgresql",
+      "workload": "cpu",
+      "mode": "threads-4",
+      "limit": 4,
+      "wall": 2.7630828550027218,
+      "throughput": 21.714875430306595,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        2.857,
+        2.725,
+        2.763
+      ]
+    },
+    {
+      "db": "postgresql",
+      "workload": "cpu",
+      "mode": "threads-8",
+      "limit": 8,
+      "wall": 2.7604228479976882,
+      "throughput": 21.73580038417732,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        2.76,
+        2.809,
+        2.726
+      ]
+    },
+    {
+      "db": "postgresql",
+      "workload": "cpu",
+      "mode": "processes-4",
+      "limit": 4,
+      "wall": 4.0379404990017065,
+      "throughput": 14.85905996258085,
+      "errors": 6,
+      "succeeded": 54,
+      "walls": [
+        3.864,
+        4.038,
+        4.168
+      ]
+    }
+  ]
+}

@@ -7,3 +7,5 @@ __pycache__/
 .ruff_cache/
 build/
 dist/
+data/auth_tokens.json
+*.db

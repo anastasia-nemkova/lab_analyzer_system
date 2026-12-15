@@ -1,22 +1,26 @@
 """Фикстуры pytest"""
 
 import copy
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from lab_analyzer.app import Application, build_application
-from lab_analyzer.config import SimilarityConfig
+from lab_analyzer.app import Application, build_application, default_registry
+from lab_analyzer.config import DEFAULT_CONFIG, SimilarityConfig
 from lab_analyzer.importer import import_source
-from lab_analyzer.models import Submission
+from lab_analyzer.jobs.adapters import ControlledAnalyzer
+from lab_analyzer.jobs.backends import AnalysisBackend, ThreadBackend
+from lab_analyzer.jobs.service import JobService
+from lab_analyzer.models import AnalysisContext, Submission
 from lab_analyzer.parsing import parse_submission
+from lab_analyzer.registry import AnalyzerRegistry
 from lab_analyzer.repositories import InMemorySubmissionRepository
 from lab_analyzer.services import SubmissionService
 from lab_analyzer.similarity_service import BaselineSimilarityService
 from lab_analyzer.sources import JSONLSource
-from tests.cases import RAW_EXAMPLE
+from tests.cases import RAW_EXAMPLE, changed
 
 
 @pytest.fixture
@@ -60,3 +64,66 @@ def baseline_service_factory() -> Callable[
     tuple[BaselineSimilarityService, SubmissionService]
     ]:
     return make_baseline_service
+
+@pytest.fixture(scope="module")
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+def registry_with(*analyzers: Any) -> AnalyzerRegistry:
+    registry = default_registry()
+    for analyzer in analyzers:
+        registry.register(analyzer.analyzer_id, lambda a=analyzer: a)  # type: ignore[misc]
+    return registry
+
+
+def make_submission(submission_id: str = "sub-001", **updates: Any) -> Submission:
+    payload = changed(submission_id=submission_id, **updates)
+    return parse_submission(payload)
+
+
+ServiceFactory = Callable[..., Awaitable[JobService]]
+
+
+@pytest.fixture
+async def make_service() -> AsyncIterator[ServiceFactory]:
+    created: list[JobService] = []
+
+    async def factory(
+        registry: AnalyzerRegistry | None = None,
+        *,
+        context: AnalysisContext | None = None,
+        concurrency: int = 3,
+        queue: int = 100,
+        timeout: float = 30.0,
+        backend: AnalysisBackend | None = None,
+        start: bool = True,
+        grace: float = 1.0,
+    ) -> JobService:
+        reg = registry if registry is not None else default_registry()
+        ctx = context if context is not None else DEFAULT_CONFIG.context()
+        actual_backend = (
+            backend
+            if backend is not None
+            else ThreadBackend(reg, concurrency, shutdown_grace=grace)
+        )
+        service = JobService(
+            reg,
+            ctx,
+            actual_backend,
+            concurrency_limit=concurrency,
+            queue_limit=queue,
+            job_timeout=timeout,
+        )
+        created.append(service)
+        if start:
+            await service.start()
+        return service
+
+    yield factory
+    for service in created:
+        await service.stop()
+
+
+def controlled_started(analyzer: ControlledAnalyzer) -> int:
+    return analyzer.started_count
